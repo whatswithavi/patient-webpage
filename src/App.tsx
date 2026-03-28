@@ -559,10 +559,53 @@ export default function App() {
   });
   const [showInstructions, setShowInstructions] = useState(false);
   
+  const [cart, setCart] = useState<any[]>([]);
+  const [showCart, setShowCart] = useState(false);
+
   const t = (key: keyof typeof TRANSLATIONS['en']) => {
     return TRANSLATIONS[language][key] || TRANSLATIONS['en'][key];
   };
   
+  const addToCart = (med: any) => {
+    setCart(prev => [...prev, { ...med, cartId: Math.random().toString(36).substr(2, 9) }]);
+  };
+
+  const removeFromCart = (cartId: string) => {
+    setCart(prev => prev.filter(item => item.cartId !== cartId));
+  };
+
+  const submitOrder = async () => {
+    if (cart.length === 0) return;
+    setIsAnalyzing(true);
+    try {
+      await fetch('https://api.airtable.com/v0/appJnU6QKo8GstVpM/Triage_Logs', {
+        method: 'POST',
+        headers: {
+          'Authorization': `Bearer patsvMe0WBFHyGdJ3.b96b4c0dbb483a0f813e87f026458003a6c67f74dd08185e284f5e16c9665e38`,
+          'Content-Type': 'application/json'
+        },
+        body: JSON.stringify({
+          typecast: true,
+          records: [{
+            fields: {
+              "Patient_Name": userData.name || "Anonymous",
+              "Status": "URGENT",
+              "Symptoms_Summary": "PHARMACY ORDER SUBMITTED",
+              "Notes": `Order Items: ${cart.map(i => i.name + ' (' + i.dosage + ')').join(', ')}. Total: ₹${cart.reduce((s, i) => s + i.estPrice, 0)}`,
+              "AI_Analysis": "User placed a direct order for medicines listed in their prescription analysis."
+            }
+          }]
+        })
+      });
+      alert("✅ Order Placed! Our local pharmacy will contact you for delivery.");
+      setCart([]);
+      setShowCart(false);
+    } catch (err) {
+      alert("❌ Order failed. Please check your connection.");
+    }
+    setIsAnalyzing(false);
+  };
+
   // Initial Loading
   React.useEffect(() => {
     const timer = setTimeout(() => {
@@ -578,6 +621,8 @@ export default function App() {
     return () => clearTimeout(timer);
   }, [hasSeenIntro, hasOnboarded]);
   
+  const [isMedicineSearch, setIsMedicineSearch] = useState(false);
+
   // Triage State
   const [triageData, setTriageData] = useState<TriageData>({
     name: '',
@@ -621,10 +666,72 @@ export default function App() {
     const symptom = overrideSymptom || symptomInput;
     if (!symptom.trim()) return;
     setIsAnalyzing(true);
-    setTimeout(() => {
-      setIsAnalyzing(false);
-      setMatchedMedicines(getMedicinesForSymptom(symptom));
-    }, 1500);
+
+    const performAISearch = async () => {
+      try {
+        // Step 1: Local Quick Search (Fastest)
+        const localQuery = symptom.toLowerCase();
+        const allLocalMeds = Object.values(SYMPTOM_MAPPINGS).flat();
+        const localResults = allLocalMeds.filter(med => 
+          med.name.toLowerCase().includes(localQuery) || 
+          med.generic.toLowerCase().includes(localQuery)
+        );
+
+        if (isMedicineSearch && localResults.length > 0) {
+          const uniqueMeds = Array.from(new Map(localResults.map(item => [item.id, item])).values()).map((m: any) => ({ ...m, id: Number(m.id) }));
+          setMatchedMedicines(uniqueMeds);
+          setIsAnalyzing(false);
+          return;
+        }
+
+        // Step 2: AI Enhanced Search (Smartest - Universal Prompt)
+        const systemPrompt = 'You are a Smart Medical Search Engine. The user will provide a medicine name OR a health symptom. Your job is to analyze the input and return a JSON object with a "meds" array. If it is a symptom, suggest 3-4 common Indian OTC medicines. If it is a medicine name, provide its details and similar alternatives. Each med object must have: "id"(num), "name", "generic", "dosage", and "price"(est in INR). ONLY return JSON.';
+
+        const res = await fetch('https://api.groq.com/openai/v1/chat/completions', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'Authorization': `Bearer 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`
+          },
+          body: JSON.stringify({
+            model: 'llama-3.1-8b-instant',
+            messages: [{
+              role: 'system',
+              content: systemPrompt
+            }, {
+              role: 'user',
+              content: symptom
+            }],
+            response_format: { type: "json_object" },
+            temperature: 0.1
+          })
+        });
+        const data = await res.json();
+        
+        if (data.error) {
+          throw new Error(data.error.message || "AI Error");
+        }
+
+        const parsed = JSON.parse(data.choices[0].message.content);
+        
+        setIsAnalyzing(false);
+        setMatchedMedicines(parsed.meds || []);
+        if (!parsed.meds || parsed.meds.length === 0) {
+           alert("No matching medicines found. Please check the spelling or try searching by symptoms.");
+        }
+      } catch (err: any) {
+        console.error("Medicine search failed:", err);
+        setIsAnalyzing(false);
+        // Fallback to static if symptom search
+        if (!isMedicineSearch) {
+          setMatchedMedicines(getMedicinesForSymptom(symptom));
+        } else {
+          alert(`Search failed: ${err.message}. Please try again.`);
+        }
+      }
+    };
+
+    performAISearch();
   };
 
   const handleStartTriage = (overrideSymptom?: string) => {
@@ -653,7 +760,7 @@ export default function App() {
             'Authorization': `Bearer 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`
           },
           body: JSON.stringify({
-            model: 'llama3-8b-8192',
+            model: 'llama-3.1-8b-instant',
             messages: [{
               role: 'system',
               content: 'You are a Senior Triage Doctor. Analyze the symptoms and severity provided. Reply with a JSON object containing "isSerious" (boolean), "aiAnalysis" (string - brief 2 sentence clinical summary), and "suggestion" (string - CRITICAL, URGENT, or ROUTINE). Only return the JSON.'
@@ -1313,11 +1420,27 @@ export default function App() {
             >
               {/* Medicine Search Section */}
               <motion.div variants={itemVariants} className="space-y-6">
-                <div className="space-y-2">
-                  <p className="text-primary font-mono font-black text-[10px] uppercase tracking-[0.2em]">{t('meds')}</p>
-                  <h2 className="text-3xl font-display font-black text-gray-900 tracking-tighter italic">
-                    {t('howFeeling')}
-                  </h2>
+                <div className="space-y-4">
+                  <div className="flex bg-gray-100 p-1 rounded-2xl w-full shadow-inner">
+                    <button 
+                      onClick={() => { setIsMedicineSearch(false); setMatchedMedicines([]); }}
+                      className={`flex-1 py-3 rounded-xl font-black text-[9px] uppercase tracking-widest transition-all ${!isMedicineSearch ? 'bg-white text-primary shadow-sm' : 'text-gray-400'}`}
+                    >
+                      Search by Symptom
+                    </button>
+                    <button 
+                      onClick={() => { setIsMedicineSearch(true); setMatchedMedicines([]); }}
+                      className={`flex-1 py-3 rounded-xl font-black text-[9px] uppercase tracking-widest transition-all ${isMedicineSearch ? 'bg-white text-primary shadow-sm' : 'text-gray-400'}`}
+                    >
+                      Search by Medicine Name
+                    </button>
+                  </div>
+                  <div className="space-y-2">
+                    <p className="text-primary font-mono font-black text-[10px] uppercase tracking-[0.2em]">{t('meds')}</p>
+                    <h2 className="text-3xl font-display font-black text-gray-900 tracking-tighter italic">
+                      {isMedicineSearch ? 'Which medicine are you looking for?' : t('howFeeling')}
+                    </h2>
+                  </div>
                 </div>
                 
                 <div className="relative group">
@@ -1332,9 +1455,9 @@ export default function App() {
                   <textarea
                     value={symptomInput}
                     onChange={(e) => setSymptomInput(e.target.value)}
-                    placeholder={t('placeholder')}
+                    placeholder={isMedicineSearch ? "e.g. Crocin, Dolo, Cetirizine..." : t('placeholder')}
                     className="w-full p-6 rounded-[28px] bg-white border border-gray-100 focus:border-primary/20 transition-all text-lg font-medium resize-none shadow-xl shadow-gray-200/20 placeholder:text-gray-300 outline-none leading-relaxed"
-                    rows={3}
+                    rows={isMedicineSearch ? 1 : 3}
                   />
                   <div className="absolute bottom-4 right-4 flex gap-2">
                     {symptomInput && (
@@ -1463,6 +1586,11 @@ export default function App() {
                             <motion.button 
                               whileHover={{ scale: 1.1, rotate: 5, backgroundColor: "var(--color-primary)" }}
                               whileTap={{ scale: 0.9 }}
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                addToCart({ name: med.name, dosage: med.dosage, estPrice: med.price });
+                                alert(`Added ${med.name} to your cart!`);
+                              }}
                               className="w-14 h-14 bg-gray-900 text-white rounded-2xl flex items-center justify-center shadow-xl shadow-gray-900/20 transition-colors"
                             >
                               <ShoppingBag size={24} />
@@ -1950,9 +2078,7 @@ export default function App() {
             </motion.div>
           )}
 
-          {activeScreen === 'pharmacy' && (
-            <PharmacyScreen t={t} />
-          )}
+          {activeScreen === 'pharmacy' && <PharmacyScreen t={t} addToCart={addToCart} />}
         </AnimatePresence>
       </main>
 
@@ -2300,6 +2426,78 @@ export default function App() {
         onClose={() => setShowInstructions(false)} 
         t={t} 
       />
+
+      {/* Floating Cart Badge */}
+      <AnimatePresence>
+        {cart.length > 0 && (
+          <motion.button 
+            initial={{ scale: 0, y: 100 }}
+            animate={{ scale: 1, y: 0 }}
+            exit={{ scale: 0, y: 100 }}
+            onClick={() => setShowCart(true)}
+            className="fixed bottom-24 right-6 z-50 w-16 h-16 bg-accent rounded-full shadow-2xl shadow-accent/40 flex items-center justify-center text-gray-900"
+          >
+            <ShoppingBag size={24} />
+            <div className="absolute -top-1 -right-1 w-6 h-6 bg-primary text-white text-[10px] font-black rounded-full flex items-center justify-center border-2 border-white">
+              {cart.length}
+            </div>
+          </motion.button>
+        )}
+      </AnimatePresence>
+
+      {/* Cart/Checkout Overlay */}
+      <AnimatePresence>
+        {showCart && (
+          <motion.div 
+            initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }}
+            className="fixed inset-0 z-[100] bg-black/60 backdrop-blur-md flex items-end justify-center"
+            onClick={() => setShowCart(false)}
+          >
+            <motion.div 
+              initial={{ y: "100%" }} animate={{ y: 0 }} exit={{ y: "100%" }}
+              className="w-full max-w-md bg-white rounded-t-[48px] p-8 space-y-6 max-h-[85vh] overflow-y-auto"
+              onClick={e => e.stopPropagation()}
+            >
+              <div className="flex justify-between items-center pb-4 border-b border-gray-100">
+                <h3 className="text-2xl font-display font-black text-gray-900 tracking-tighter italic">Your Pharmacy Cart</h3>
+                <button onClick={() => setShowCart(false)} className="w-10 h-10 bg-gray-100 rounded-xl flex items-center justify-center text-gray-400">
+                  <X size={24} />
+                </button>
+              </div>
+
+              <div className="space-y-4">
+                {cart.map((item) => (
+                  <div key={item.cartId} className="flex justify-between items-center p-4 bg-gray-50 rounded-2xl border border-gray-100">
+                    <div>
+                      <p className="font-bold text-lg">{item.name}</p>
+                      <p className="text-xs text-gray-500 font-mono tracking-widest uppercase">{item.dosage}</p>
+                    </div>
+                    <div className="flex items-center gap-4">
+                      <p className="font-mono font-black text-primary">₹{item.estPrice}</p>
+                      <button onClick={() => removeFromCart(item.cartId)} className="text-red-500 p-2"><X size={18} /></button>
+                    </div>
+                  </div>
+                ))}
+              </div>
+
+              <div className="pt-6 space-y-6">
+                <div className="flex justify-between items-center p-6 bg-primary/5 rounded-[32px] border border-primary/10 transition-all">
+                  <p className="text-sm font-black text-gray-500 uppercase tracking-widest">Total Amount</p>
+                  <p className="text-3xl font-mono font-black text-primary tracking-tighter italic">₹{cart.reduce((sum, item) => sum + item.estPrice, 0)}</p>
+                </div>
+
+                <motion.button 
+                  whileHover={{ scale: 1.02 }} whileTap={{ scale: 0.98 }}
+                  onClick={submitOrder}
+                  className="w-full py-6 bg-primary text-white rounded-[28px] font-black text-xl shadow-2xl shadow-primary/30 flex items-center justify-center gap-4"
+                >
+                  Confirm & Order Now <CheckCircle2 size={24} />
+                </motion.button>
+              </div>
+            </motion.div>
+          </motion.div>
+        )}
+      </AnimatePresence>
     </div>
   );
 }
@@ -2662,14 +2860,17 @@ function InstructionsModal({ isOpen, onClose, t }: { isOpen: boolean, onClose: (
   );
 }
 
-function PharmacyScreen({ t }: { t: any }) {
+function PharmacyScreen({ t, addToCart }: { t: any, addToCart: (med: any) => void }) {
+  const [view, setView] = React.useState<'prescription' | 'verify'>('prescription');
   const [query, setQuery] = React.useState('');
   const [response, setResponse] = React.useState('');
+  const [medicines, setMedicines] = React.useState<any[]>([]); 
   const [loading, setLoading] = React.useState(false);
 
-  const handleAnalyze = async () => {
+  const handlePrescriptionAnalysis = async () => {
     if (!query) return;
     setLoading(true);
+    setMedicines([]);
     try {
       const res = await fetch('https://api.groq.com/openai/v1/chat/completions', {
         method: 'POST',
@@ -2678,21 +2879,60 @@ function PharmacyScreen({ t }: { t: any }) {
           'Authorization': `Bearer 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`
         },
         body: JSON.stringify({
-          model: 'llama3-8b-8192',
+          model: 'llama-3.1-8b-instant',
           messages: [{
             role: 'system',
-            content: 'You are an expert AI pharmacist on the MediSetu app. The user will outline a prescription they have or describe a medical condition. Your job is to briefly decode the prescription or symptom, suggest a category of safe, over-the-counter local Indian medicines for minor ailments, and output a clean, formatted list without any markdown wrappers.'
+            content: 'Analyze the text as a medical prescription. Return a JSON object with a "summary" string and a "meds" array. Each med object should have "name", "dosage", and "estPrice" (number in INR). Only return JSON.'
           }, {
             role: 'user',
             content: query
           }],
-          temperature: 0.3
+          response_format: { type: "json_object" },
+          temperature: 0.1
         })
       });
       const data = await res.json();
-      setResponse(data.choices[0].message.content);
+      const parsed = JSON.parse(data.choices[0].message.content);
+      setResponse(parsed.summary);
+      setMedicines(parsed.meds || []);
     } catch (err) {
-      setResponse('Failed to fetch recommendations. Please try again.');
+      setResponse('Failed to analyze. Please try typing the medicine names clearly.');
+    }
+    setLoading(false);
+  };
+
+  const handleVerifyMedicine = async () => {
+    if (!query) return;
+    setLoading(true);
+    setMedicines([]);
+    try {
+      const res = await fetch('https://api.groq.com/openai/v1/chat/completions', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'Authorization': `Bearer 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`
+        },
+        body: JSON.stringify({
+          model: 'llama-3.1-8b-instant',
+          messages: [{
+            role: 'system',
+            content: 'You are a Medicine Verification Specialist. The user will provide a medicine name or description. Use your medical knowledge to verify its typical purpose, authenticity indicators (e.g. foil type, holographic marks for top brands), and common side effects. Be precise and professional.'
+          }, {
+            role: 'user',
+            content: query
+          }],
+          temperature: 0.1
+        })
+      });
+      const data = await res.json();
+      if (data.error) {
+        setResponse(`❌ Verification Failed: ${data.error.message || JSON.stringify(data.error)}`);
+        return;
+      }
+      setResponse(data.choices[0].message.content);
+    } catch (err: any) {
+      console.error("Verification Error:", err);
+      setResponse(`Verification failed. Network or API error: ${err.message}`);
     }
     setLoading(false);
   };
@@ -2702,37 +2942,56 @@ function PharmacyScreen({ t }: { t: any }) {
       initial={{ opacity: 0, y: 20 }}
       animate={{ opacity: 1, y: 0 }}
       exit={{ opacity: 0, y: -20 }}
-      className="p-6 space-y-6"
+      className="p-6 space-y-6 pb-32"
     >
-      <div className="space-y-4">
-        <div className="w-16 h-16 bg-primary/10 rounded-2xl flex items-center justify-center">
-          <FileText size={32} className="text-primary" />
+      <div className="flex justify-between items-start">
+        <div className="space-y-4">
+          <div className="w-16 h-16 bg-primary/10 rounded-2xl flex items-center justify-center">
+            <FileText size={32} className="text-primary" />
+          </div>
+          <div>
+            <h2 className="text-3xl font-display font-black text-gray-900 tracking-tighter italic">
+              {view === 'prescription' ? 'Medicine Ordering' : 'AI Medicine Verifier'}
+            </h2>
+            <p className="text-gray-500 font-medium text-sm mt-1">
+              {view === 'prescription' 
+                ? 'Upload prescription text to order instantly' 
+                : 'Identify medicines and verify authenticity'}
+            </p>
+          </div>
         </div>
-        <div>
-          <h2 className="text-3xl font-display font-black text-gray-900 tracking-tighter italic">AI Pharmacy & Prescriptions</h2>
-          <p className="text-gray-500 font-medium text-sm mt-1">Add a prescription or describe symptoms for an AI-powered instant medicine recommendation</p>
-        </div>
+      </div>
+
+      <div className="flex bg-gray-100 p-1.5 rounded-[24px] w-full shadow-inner">
+        <button 
+          onClick={() => { setView('prescription'); setResponse(''); setMedicines([]); }}
+          className={`flex-1 py-3 rounded-2xl font-black text-[10px] uppercase tracking-widest transition-all ${view === 'prescription' ? 'bg-white text-primary shadow-sm' : 'text-gray-400'}`}
+        >
+          Prescription Order
+        </button>
+        <button 
+          onClick={() => { setView('verify'); setResponse(''); setMedicines([]); }}
+          className={`flex-1 py-3 rounded-2xl font-black text-[10px] uppercase tracking-widest transition-all ${view === 'verify' ? 'bg-white text-primary shadow-sm' : 'text-gray-400'}`}
+        >
+          Verify Medicine
+        </button>
       </div>
 
       <div className="p-6 rounded-[32px] bg-white border border-gray-100 shadow-xl shadow-gray-200/20 space-y-4">
         <textarea
           value={query}
           onChange={(e) => setQuery(e.target.value)}
-          placeholder="e.g. 'I have a prescription for Amoxicillin' or 'Suggest medicine for a dry cough'"
-          className="w-full h-32 p-4 rounded-xl bg-gray-50 border border-gray-200 outline-none focus:border-primary/50 resize-none font-medium appearance-none"
+          placeholder={view === 'prescription' ? "Paste prescription text here..." : "Enter medicine name to verify details..."}
+          className="w-full h-32 p-4 rounded-xl bg-gray-50 border border-gray-200 outline-none focus:border-primary/50 resize-none font-medium"
         />
         <motion.button 
           whileHover={{ scale: 1.02 }}
           whileTap={{ scale: 0.98 }}
-          onClick={handleAnalyze}
+          onClick={view === 'prescription' ? handlePrescriptionAnalysis : handleVerifyMedicine}
           disabled={loading || !query}
           className="w-full py-4 bg-primary text-white rounded-[24px] font-black text-lg shadow-xl shadow-primary/30 disabled:opacity-50 flex items-center justify-center gap-2"
         >
-          {loading ? (
-            <>
-              <Loader2 className="animate-spin" size={20} /> Processing AI...
-            </>
-          ) : 'Analyze & Order Medications'}
+          {loading ? <Loader2 className="animate-spin" size={20} /> : view === 'prescription' ? 'Analyze & Create Order' : 'Verify Authenticity'}
         </motion.button>
       </div>
 
@@ -2740,26 +2999,56 @@ function PharmacyScreen({ t }: { t: any }) {
         <motion.div 
           initial={{ opacity: 0, y: 10 }}
           animate={{ opacity: 1, y: 0 }}
-          className="p-6 rounded-[32px] bg-gray-900 text-white border border-white/10 space-y-4 shadow-2xl relative overflow-hidden"
+          className="p-6 rounded-[32px] bg-gray-900 text-white border border-white/10 space-y-4 shadow-2xl"
         >
-          <div className="absolute top-0 right-0 w-32 h-32 bg-accent/5 rounded-full -mr-16 -mt-16" />
-          
-          <div className="flex items-center gap-2 mb-2 relative z-10">
+          <div className="flex items-center gap-2 mb-2">
             <span className="w-2 h-2 rounded-full bg-accent animate-pulse"></span>
-            <p className="text-[10px] font-mono font-black text-accent uppercase tracking-[0.2em]">AI Pharmacist Analysis</p>
+            <p className="text-[10px] font-mono font-black text-accent uppercase tracking-[0.2em]">Pharmacist Report</p>
           </div>
-          <div className="text-sm text-gray-300 leading-relaxed font-medium whitespace-pre-wrap relative z-10">
+          <div className="text-sm text-gray-300 leading-relaxed font-medium whitespace-pre-wrap">
             {response}
           </div>
-          
-          <div className="h-[1px] bg-white/10 w-full my-4 relative z-10" />
-          <motion.button 
-            whileHover={{ scale: 1.02 }}
-            whileTap={{ scale: 0.98 }}
-            className="w-full py-4 bg-accent text-gray-900 rounded-[20px] font-black text-lg flex items-center justify-center gap-2 shadow-lg shadow-accent/20 relative z-10"
-          >
-            Order Recommended Meds <ChevronRight size={20} />
-          </motion.button>
+
+          {medicines.length > 0 ? (
+            <div className="space-y-3 pt-4 border-t border-white/10">
+              <p className="text-[10px] font-mono font-black text-gray-400 uppercase tracking-widest">Available Items</p>
+              {medicines.map((med, idx) => (
+                <div key={idx} className="flex justify-between items-center bg-white/5 p-4 rounded-2xl border border-white/10 group hover:border-accent transition-all">
+                  <div>
+                    <p className="font-bold text-base">{med.name}</p>
+                    <p className="text-[10px] font-mono text-gray-400">{med.dosage}</p>
+                  </div>
+                  <div className="flex items-center gap-3">
+                    <p className="font-mono font-bold text-accent">₹{med.estPrice}</p>
+                    <motion.button 
+                      whileTap={{ scale: 0.9 }}
+                      onClick={() => {
+                        addToCart(med);
+                        alert(`Added ${med.name} to your cart!`);
+                      }}
+                      className="w-10 h-10 bg-accent rounded-xl flex items-center justify-center text-gray-900 shadow-lg shadow-accent/20"
+                    >
+                      <Plus size={20} />
+                    </motion.button>
+                  </div>
+                </div>
+              ))}
+            </div>
+          ) : view === 'prescription' && !loading && (
+            <div className="pt-4 border-t border-white/10 text-center space-y-4">
+               <p className="text-[10px] font-mono font-black text-gray-400 uppercase">Couldn't extract separate items?</p>
+               <motion.button 
+                whileTap={{ scale: 0.95 }}
+                onClick={() => {
+                  addToCart({ name: "Custom Prescription Order", dosage: query.substring(0, 20) + "...", estPrice: 500 });
+                  alert("Generic order added to cart!");
+                }}
+                className="w-full py-4 bg-white/10 rounded-2xl border border-white/20 text-xs font-black uppercase tracking-widest hover:bg-white/20 transition-all"
+               >
+                 Order Entire Prescription (₹500 Deposit)
+               </motion.button>
+            </div>
+          )}
         </motion.div>
       )}
     </motion.div>
