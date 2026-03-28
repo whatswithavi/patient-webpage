@@ -691,7 +691,7 @@ export default function App() {
           method: 'POST',
           headers: {
             'Content-Type': 'application/json',
-            'Authorization': `Bearer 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`
+            'Authorization': `Bearer ${import.meta.env.VITE_GROQ_API_KEY}`
           },
           body: JSON.stringify({
             model: 'llama-3.1-8b-instant',
@@ -757,7 +757,7 @@ export default function App() {
           method: 'POST',
           headers: {
             'Content-Type': 'application/json',
-            'Authorization': `Bearer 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`
+            'Authorization': `Bearer ${import.meta.env.VITE_GROQ_API_KEY}`
           },
           body: JSON.stringify({
             model: 'llama-3.1-8b-instant',

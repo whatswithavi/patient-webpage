@@ -1,9 +1,0 @@
-{
-	"appId": "com.medisetu.patient",
-	"appName": "MediSetu",
-	"webDir": "dist",
-	"android": {},
-	"server": {
-		"androidScheme": "https"
-	}
-}
