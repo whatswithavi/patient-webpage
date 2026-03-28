@@ -494,8 +494,69 @@ const itemVariants = {
   }
 };
 
-// ---- Airtable Integration ----
-async function logToAirtable(data: any) {
+// ---- Groq AI Severity Analysis + Airtable Integration ----
+const GROQ_TRIAGE_KEY = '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';
+
+async function analyzeWithGroq(data: any): Promise<{
+  status: string;
+  category: string;
+  priority: number;
+  analysis: string;
+  suggestion: string;
+  isSerious: boolean;
+}> {
+  try {
+    const res = await fetch('https://api.groq.com/openai/v1/chat/completions', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'Authorization': `Bearer ${GROQ_TRIAGE_KEY}`
+      },
+      body: JSON.stringify({
+        model: 'llama3-8b-8192',
+        messages: [{
+          role: 'system',
+          content: `You are a medical triage AI. You MUST respond ONLY with a valid JSON object — no extra text, no markdown. Analyze the patient's data and respond with exactly this JSON structure:
+{"status":"CRITICAL or URGENT or ROUTINE","category":"Cardiac or Respiratory or Gastrointestinal or Neurological or Trauma or Allergy or Other","priority":1-10,"analysis":"2-3 sentence clinical analysis","suggestion":"CRITICAL or URGENT or ROUTINE or Monitor or Immediate Attention or Discharge or Further Testing","isSerious":true or false}`
+        }, {
+          role: 'user',
+          content: `Patient: ${data.name || "Unknown"}, Age: ${data.age || "N/A"}, Gender: ${data.gender || "Unknown"}
+Symptom: ${data.symptom}
+Self-reported severity: ${data.severity}/10
+Duration: ${data.duration}
+Allergies: ${data.allergies || "None"}
+Current Medications: ${data.medications || "None"}`
+        }],
+        temperature: 0.1
+      })
+    });
+    const result = await res.json();
+    const text = result.choices[0].message.content.trim();
+    // Extract JSON from response (in case AI wraps it in markdown)
+    const jsonMatch = text.match(/\{[\s\S]*\}/);
+    if (jsonMatch) {
+      return JSON.parse(jsonMatch[0]);
+    }
+    throw new Error('AI did not return valid JSON');
+  } catch (err) {
+    console.warn('Groq AI analysis failed, using fallback:', err);
+    // Fallback to rule-based analysis
+    const isSerious = data.severity >= 7 ||
+      data.symptom.toLowerCase().includes('chest pain') ||
+      data.symptom.toLowerCase().includes('breathing') ||
+      data.symptom.toLowerCase().includes('unconscious');
+    return {
+      status: isSerious ? 'CRITICAL' : 'ROUTINE',
+      category: 'Other',
+      priority: data.severity,
+      analysis: `Patient reports: ${data.symptom}. Self-reported severity: ${data.severity}/10. Duration: ${data.duration}.`,
+      suggestion: isSerious ? 'Immediate Attention' : 'Monitor',
+      isSerious
+    };
+  }
+}
+
+async function logToAirtable(data: any, aiResult: any) {
   try {
     const res = await fetch('https://api.airtable.com/v0/appJnU6QKo8GstVpM/Triage_Logs', {
       method: 'POST',
@@ -510,14 +571,14 @@ async function logToAirtable(data: any) {
             fields: {
               "Patient_ID": "P" + Math.floor(1000 + Math.random() * 9000),
               "Patient_Name": data.name || "Anonymous Patient",
-              "Status": "CRITICAL",
-              "Symptoms_Summary": data.symptom || "Severe symptoms reported",
-              "AI_Analysis": `Age: ${data.age || "N/A"}\nGender: ${data.gender || "Unknown"}\nSeverity: ${data.severity}/10\nDuration: ${data.duration}\nAllergies: ${data.allergies || "None"}\nMedications: ${data.medications || "None"}`,
+              "Status": aiResult.status,
+              "Symptoms_Summary": data.symptom || "Symptoms reported",
+              "AI_Analysis": aiResult.analysis,
               "is_rpa_processed": false,
-              "AI_Status_Suggestion": "CRITICAL",
-              "AI_Symptoms_Category": "Other",
-              "AI_Priority_Score": Number(data.severity),
-              "Notes": "Auto-submitted directly from VitalsLocal App Emergency Check-in"
+              "AI_Status_Suggestion": aiResult.suggestion,
+              "AI_Symptoms_Category": aiResult.category,
+              "AI_Priority_Score": aiResult.priority,
+              "Notes": `VitalsLocal AI Triage — Age: ${data.age || "N/A"}, Gender: ${data.gender || "Unknown"}, Duration: ${data.duration}, Allergies: ${data.allergies || "None"}, Meds: ${data.medications || "None"}`
             }
           }
         ]
@@ -528,7 +589,7 @@ async function logToAirtable(data: any) {
       console.error("Airtable insertion error:", result.error);
       alert("❌ Airtable Log Failed:\n" + (result.error.message || JSON.stringify(result.error)));
     } else {
-      alert("✅ Perfect! Emergency Triage was securely logged across all specific columns in your Triage_Logs table!");
+      alert(`✅ AI Triage Complete!\n\nStatus: ${aiResult.status}\nCategory: ${aiResult.category}\nPriority: ${aiResult.priority}/10\n\nLogged to Airtable Triage_Logs.`);
     }
   } catch (err: any) {
     alert("❌ Network Error connecting to Airtable:\n" + err.message);
@@ -641,25 +702,23 @@ export default function App() {
     }
   };
 
-  const handleTriageSubmit = () => {
+  const handleTriageSubmit = async () => {
     setIsAnalyzing(true);
     
-    // Assessment Logic
-    const isSerious = triageData.severity >= 7 || 
-                      triageData.symptom.toLowerCase().includes('chest pain') || 
-                      triageData.symptom.toLowerCase().includes('breathing') ||
-                      triageData.symptom.toLowerCase().includes('unconscious');
-
-    setTimeout(() => {
-      setIsAnalyzing(false);
-      if (isSerious) {
-        logToAirtable(triageData);
-        setActiveScreen('hospitals');
-      } else {
-        setMatchedMedicines(getMedicinesForSymptom(triageData.symptom));
-        setActiveScreen('medicines');
-      }
-    }, 2500);
+    // Use Groq AI to analyze the severity intelligently
+    const aiResult = await analyzeWithGroq(triageData);
+    
+    setIsAnalyzing(false);
+    
+    // Log ALL cases to Airtable with AI analysis
+    logToAirtable(triageData, aiResult);
+    
+    if (aiResult.isSerious) {
+      setActiveScreen('hospitals');
+    } else {
+      setMatchedMedicines(getMedicinesForSymptom(triageData.symptom));
+      setActiveScreen('medicines');
+    }
   };
 
   const handleChipClick = (chip: typeof CHIPS[0]) => {
