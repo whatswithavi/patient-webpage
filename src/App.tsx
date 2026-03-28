@@ -9,6 +9,7 @@ import {
   Home, 
   Pill, 
   Store as StoreIcon, 
+  FileText,
   Heart, 
   Search, 
   Phone, 
@@ -25,7 +26,7 @@ import {
 } from 'lucide-react';
 import { SYMPTOM_MAPPINGS, STORES, HOSPITALS, type Medicine, type Store, type Hospital } from './constants';
 
-type Screen = 'intro' | 'onboarding' | 'home' | 'triage' | 'medicines' | 'hospitals' | 'stores' | 'tracker';
+type Screen = 'intro' | 'onboarding' | 'home' | 'triage' | 'medicines' | 'hospitals' | 'stores' | 'tracker' | 'pharmacy';
 type Language = 'en' | 'or' | 'hi';
 
 interface UserData {
@@ -493,6 +494,47 @@ const itemVariants = {
   }
 };
 
+// ---- Airtable Integration ----
+async function logToAirtable(data: any) {
+  try {
+    const res = await fetch('https://api.airtable.com/v0/appJnU6QKo8GstVpM/Triage_Logs', {
+      method: 'POST',
+      headers: {
+        'Authorization': `Bearer patsvMe0WBFHyGdJ3.b96b4c0dbb483a0f813e87f026458003a6c67f74dd08185e284f5e16c9665e38`,
+        'Content-Type': 'application/json'
+      },
+      body: JSON.stringify({
+        typecast: true,
+        records: [
+          {
+            fields: {
+              "Patient_ID": "P" + Math.floor(1000 + Math.random() * 9000),
+              "Patient_Name": data.name || "Anonymous Patient",
+              "Status": "CRITICAL",
+              "Symptoms_Summary": data.symptom || "Severe symptoms reported",
+              "AI_Analysis": `Age: ${data.age || "N/A"}\nGender: ${data.gender || "Unknown"}\nSeverity: ${data.severity}/10\nDuration: ${data.duration}\nAllergies: ${data.allergies || "None"}\nMedications: ${data.medications || "None"}`,
+              "is_rpa_processed": false,
+              "AI_Status_Suggestion": "CRITICAL",
+              "AI_Symptoms_Category": "Other",
+              "AI_Priority_Score": Number(data.severity),
+              "Notes": "Auto-submitted directly from VitalsLocal App Emergency Check-in"
+            }
+          }
+        ]
+      })
+    });
+    const result = await res.json();
+    if (result.error) {
+      console.error("Airtable insertion error:", result.error);
+      alert("❌ Airtable Log Failed:\n" + (result.error.message || JSON.stringify(result.error)));
+    } else {
+      alert("✅ Perfect! Emergency Triage was securely logged across all specific columns in your Triage_Logs table!");
+    }
+  } catch (err: any) {
+    alert("❌ Network Error connecting to Airtable:\n" + err.message);
+  }
+}
+
 export default function App() {
   const [activeScreen, setActiveScreen] = useState<Screen>('intro');
   const [viewMode, setViewMode] = useState<'list' | 'map'>('list');
@@ -611,6 +653,7 @@ export default function App() {
     setTimeout(() => {
       setIsAnalyzing(false);
       if (isSerious) {
+        logToAirtable(triageData);
         setActiveScreen('hospitals');
       } else {
         setMatchedMedicines(getMedicinesForSymptom(triageData.symptom));
@@ -1866,6 +1909,10 @@ export default function App() {
               </div>
             </motion.div>
           )}
+
+          {activeScreen === 'pharmacy' && (
+            <PharmacyScreen t={t} />
+          )}
         </AnimatePresence>
       </main>
 
@@ -1895,6 +1942,12 @@ export default function App() {
             onClick={() => setActiveScreen('stores')} 
             icon={<StoreIcon size={22} />} 
             label="Stores" 
+          />
+          <NavButton 
+            active={activeScreen === 'pharmacy'} 
+            onClick={() => setActiveScreen('pharmacy')} 
+            icon={<FileText size={22} />} 
+            label="Rx" 
           />
           <NavButton 
             active={activeScreen === 'tracker'} 
@@ -2566,5 +2619,109 @@ function InstructionsModal({ isOpen, onClose, t }: { isOpen: boolean, onClose: (
         </motion.div>
       )}
     </AnimatePresence>
+  );
+}
+
+function PharmacyScreen({ t }: { t: any }) {
+  const [query, setQuery] = React.useState('');
+  const [response, setResponse] = React.useState('');
+  const [loading, setLoading] = React.useState(false);
+
+  const handleAnalyze = async () => {
+    if (!query) return;
+    setLoading(true);
+    try {
+      const res = await fetch('https://api.groq.com/openai/v1/chat/completions', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'Authorization': `Bearer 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`
+        },
+        body: JSON.stringify({
+          model: 'llama3-8b-8192',
+          messages: [{
+            role: 'system',
+            content: 'You are an expert AI pharmacist on the MediSetu app. The user will outline a prescription they have or describe a medical condition. Your job is to briefly decode the prescription or symptom, suggest a category of safe, over-the-counter local Indian medicines for minor ailments, and output a clean, formatted list without any markdown wrappers.'
+          }, {
+            role: 'user',
+            content: query
+          }],
+          temperature: 0.3
+        })
+      });
+      const data = await res.json();
+      setResponse(data.choices[0].message.content);
+    } catch (err) {
+      setResponse('Failed to fetch recommendations. Please try again.');
+    }
+    setLoading(false);
+  };
+
+  return (
+    <motion.div 
+      initial={{ opacity: 0, y: 20 }}
+      animate={{ opacity: 1, y: 0 }}
+      exit={{ opacity: 0, y: -20 }}
+      className="p-6 space-y-6"
+    >
+      <div className="space-y-4">
+        <div className="w-16 h-16 bg-primary/10 rounded-2xl flex items-center justify-center">
+          <FileText size={32} className="text-primary" />
+        </div>
+        <div>
+          <h2 className="text-3xl font-display font-black text-gray-900 tracking-tighter italic">AI Pharmacy & Prescriptions</h2>
+          <p className="text-gray-500 font-medium text-sm mt-1">Add a prescription or describe symptoms for an AI-powered instant medicine recommendation</p>
+        </div>
+      </div>
+
+      <div className="p-6 rounded-[32px] bg-white border border-gray-100 shadow-xl shadow-gray-200/20 space-y-4">
+        <textarea
+          value={query}
+          onChange={(e) => setQuery(e.target.value)}
+          placeholder="e.g. 'I have a prescription for Amoxicillin' or 'Suggest medicine for a dry cough'"
+          className="w-full h-32 p-4 rounded-xl bg-gray-50 border border-gray-200 outline-none focus:border-primary/50 resize-none font-medium appearance-none"
+        />
+        <motion.button 
+          whileHover={{ scale: 1.02 }}
+          whileTap={{ scale: 0.98 }}
+          onClick={handleAnalyze}
+          disabled={loading || !query}
+          className="w-full py-4 bg-primary text-white rounded-[24px] font-black text-lg shadow-xl shadow-primary/30 disabled:opacity-50 flex items-center justify-center gap-2"
+        >
+          {loading ? (
+            <>
+              <Loader2 className="animate-spin" size={20} /> Processing AI...
+            </>
+          ) : 'Analyze & Order Medications'}
+        </motion.button>
+      </div>
+
+      {response && (
+        <motion.div 
+          initial={{ opacity: 0, y: 10 }}
+          animate={{ opacity: 1, y: 0 }}
+          className="p-6 rounded-[32px] bg-gray-900 text-white border border-white/10 space-y-4 shadow-2xl relative overflow-hidden"
+        >
+          <div className="absolute top-0 right-0 w-32 h-32 bg-accent/5 rounded-full -mr-16 -mt-16" />
+          
+          <div className="flex items-center gap-2 mb-2 relative z-10">
+            <span className="w-2 h-2 rounded-full bg-accent animate-pulse"></span>
+            <p className="text-[10px] font-mono font-black text-accent uppercase tracking-[0.2em]">AI Pharmacist Analysis</p>
+          </div>
+          <div className="text-sm text-gray-300 leading-relaxed font-medium whitespace-pre-wrap relative z-10">
+            {response}
+          </div>
+          
+          <div className="h-[1px] bg-white/10 w-full my-4 relative z-10" />
+          <motion.button 
+            whileHover={{ scale: 1.02 }}
+            whileTap={{ scale: 0.98 }}
+            className="w-full py-4 bg-accent text-gray-900 rounded-[20px] font-black text-lg flex items-center justify-center gap-2 shadow-lg shadow-accent/20 relative z-10"
+          >
+            Order Recommended Meds <ChevronRight size={20} />
+          </motion.button>
+        </motion.div>
+      )}
+    </motion.div>
   );
 }
