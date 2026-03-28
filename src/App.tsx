@@ -752,6 +752,23 @@ export default function App() {
     setIsAnalyzing(true);
     
     const checkSeverityWithAI = async () => {
+      const inputMatch = triageData.symptom.toLowerCase();
+      const redFlags = ['heart attack', 'chest pain', 'breathing', 'breath', 'unconscious', 'bleeding', 'stroke', 'paralysis', 'seizure'];
+      const hasRedFlags = redFlags.some(flag => inputMatch.includes(flag));
+
+      if (hasRedFlags || triageData.severity >= 9) {
+        setIsAnalyzing(false);
+        const redFlagData = {
+          ...triageData,
+          isSerious: true,
+          aiAnalysis: "SYSTEM ALERT: Life-threatening emergency detected via Red-Flag keyword/severity check.",
+          aiStatus: "CRITICAL"
+        };
+        logToAirtable(redFlagData);
+        setActiveScreen('hospitals');
+        return;
+      }
+
       try {
         const res = await fetch('https://api.groq.com/openai/v1/chat/completions', {
           method: 'POST',
@@ -763,10 +780,10 @@ export default function App() {
             model: 'llama-3.1-8b-instant',
             messages: [{
               role: 'system',
-              content: 'You are a Senior Triage Doctor. Analyze the symptoms and severity provided. Reply with a JSON object containing "isSerious" (boolean), "aiAnalysis" (string - brief 2 sentence clinical summary), and "suggestion" (string - CRITICAL, URGENT, or ROUTINE). Only return the JSON.'
+              content: 'You are an Emergency Triage Specialist. SAFETY FIRST. If there is ANY chance of a life-threatening condition (chest pain, stroke symptoms, respiratory distress, severe injury), you MUST mark "isSerious": true and "suggestion": "CRITICAL". Do not underestimate symptoms. Reply with a JSON object containing "isSerious" (boolean), "aiAnalysis" (string - brief clinical summary), and "suggestion" (string - CRITICAL, URGENT, or ROUTINE). Only return JSON.'
             }, {
               role: 'user',
-              content: `Symptom: ${triageData.symptom}, User-Rated Severity: ${triageData.severity}/10, Duration: ${triageData.duration}, Allergies: ${triageData.allergies}`
+              content: `Symptom: ${triageData.symptom}, User-Rated Severity: ${triageData.severity}/10, Duration: ${triageData.duration}, History: ${triageData.allergies}`
             }],
             response_format: { type: "json_object" },
             temperature: 0.1
